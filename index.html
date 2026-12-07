@@ -44,16 +44,21 @@
         </div>
       </div>
 
-      <!-- 역할 전환 버튼 -->
-      <div class="flex items-center bg-slate-950 p-1 rounded-xl border border-slate-800">
+      <!-- 역할 전환 버튼 (감독관 직접 접속 시에만 표시, 학생 QR 접속 시 완전 숨김) -->
+      <div id="roleSwitchGroup" class="flex items-center bg-slate-950 p-1 rounded-xl border border-slate-800">
         <button type="button" id="tabProctor" onclick="setRole('proctor')"
           class="px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 text-white transition cursor-pointer">
-          👨‍🏫 감독관(패드)
+          👨‍🏫 감독관
         </button>
         <button type="button" id="tabStudent" onclick="setRole('student')"
           class="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-400 hover:text-white transition cursor-pointer">
-          📱 학생(폰)
+          📱 학생
         </button>
+      </div>
+
+      <!-- 학생 QR 전용 잠금 배지 -->
+      <div id="studentLockedBadge" class="hidden px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-extrabold">
+        🔒 응시자 전용 모드
       </div>
     </div>
   </header>
@@ -123,7 +128,7 @@
 
         <div id="emptyStudentNotice" class="py-12 text-center border-2 border-dashed border-slate-800 rounded-2xl">
           <p class="text-sm font-bold text-slate-400">아직 입장한 학생이 없습니다.</p>
-          <p class="text-xs text-slate-500 mt-1">아이폰 카메라로 위 QR코드를 찍거나 상단 [학생(폰)] 탭에서 입장해 보세요.</p>
+          <p class="text-xs text-slate-500 mt-1">스마트폰 카메라로 위 QR코드를 찍거나 상단 [학생] 탭에서 입장해 보세요.</p>
         </div>
 
         <div id="studentGrid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3"></div>
@@ -151,7 +156,7 @@
         </div>
 
         <div class="space-y-3">
-          <div>
+          <div id="roomCodeInputWrapper">
             <label class="block text-xs font-bold text-slate-300 mb-1">감독관 방 코드</label>
             <input id="studentRoomInput" type="text" placeholder="QR 스캔 시 자동 입력됨"
               class="w-full px-4 py-3 rounded-xl bg-slate-950 border border-slate-700 text-amber-400 font-mono font-extrabold text-base focus:outline-none focus:border-indigo-500" />
@@ -275,6 +280,7 @@
     const BROKER_URL = 'wss://broker.emqx.io:8084/mqtt';
 
     let currentRole = 'proctor';
+    let isStudentQrLocked = false;
     let roomCode = String(Math.floor(100000 + Math.random() * 900000));
     let mqttClient = null;
     let isBrokerConnected = false;
@@ -302,16 +308,31 @@
       document.getElementById('bigQrCodeText').textContent = roomCode;
 
       if (urlMode === 'student') {
+        isStudentQrLocked = true;
+        // 학생 QR 접속 시 감독관 전환 탭 완전 제거 및 잠금 배지 표시
+        document.getElementById('roleSwitchGroup').classList.add('hidden');
+        document.getElementById('studentLockedBadge').classList.remove('hidden');
+        // QR로 방 코드가 이미 입력된 경우 방 코드 수정 불가 처리
+        if (urlRoom) {
+          const roomInput = document.getElementById('studentRoomInput');
+          roomInput.readOnly = true;
+          roomInput.classList.add('opacity-75', 'cursor-not-allowed');
+        }
         setRole('student');
       } else {
         setRole('proctor');
+        generateQrCodes();
       }
 
       initMqtt(roomCode);
-      generateQrCodes();
     });
 
     function setRole(role) {
+      // 학생 QR 잠금 모드에서는 감독관 화면 전환 원천 차단
+      if (isStudentQrLocked && role === 'proctor') {
+        return;
+      }
+
       currentRole = role;
       const proctorSec = document.getElementById('proctorSection');
       const studentSec = document.getElementById('studentSection');
@@ -402,7 +423,7 @@
     }
 
     function handleIncomingPacket(data) {
-      if (!data || !data.id) return;
+      if (!data || !data.id || isStudentQrLocked) return;
 
       let st = students.find(s => s.id === data.id);
       if (!st) {
