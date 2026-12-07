@@ -1,0 +1,766 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>ExamGuard - 실시간 시험 감독 시스템</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=Noto+Sans+KR:wght@400;500;700;800&display=swap" rel="stylesheet" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <style>
+    body {
+      font-family: 'Noto Sans KR', 'Inter', sans-serif;
+      background-color: #090d16;
+      color: #f8fafc;
+      -webkit-tap-highlight-color: transparent;
+    }
+    @keyframes pulse-border {
+      0%, 100% { border-color: rgba(244, 63, 94, 1); box-shadow: 0 0 20px rgba(244, 63, 94, 0.35); }
+      50% { border-color: rgba(244, 63, 94, 0.35); box-shadow: 0 0 5px rgba(244, 63, 94, 0.1); }
+    }
+    .alert-pulse {
+      animation: pulse-border 1.2s infinite;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- 상단 상태 바 -->
+  <header class="sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-slate-800 px-4 py-3">
+    <div class="max-w-5xl mx-auto flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5">
+        <div class="w-9 h-9 rounded-xl bg-indigo-600 flex items-center justify-center font-extrabold text-white shadow-lg">
+          EG
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <span class="font-extrabold text-white text-base">ExamGuard</span>
+            <span id="connStatusBadge" class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+              ⏳ 서버 접속 중...
+            </span>
+          </div>
+          <p class="text-[11px] text-slate-400">5초 오탐 유예 · 스텔스 경보 · 조기 퇴실 승인</p>
+        </div>
+      </div>
+
+      <!-- 역할 전환 버튼 -->
+      <div class="flex items-center bg-slate-950 p-1 rounded-xl border border-slate-800">
+        <button type="button" id="tabProctor" onclick="setRole('proctor')"
+          class="px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 text-white transition cursor-pointer">
+          👨‍🏫 감독관(패드)
+        </button>
+        <button type="button" id="tabStudent" onclick="setRole('student')"
+          class="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-400 hover:text-white transition cursor-pointer">
+          📱 학생(폰)
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- 메인 컨테이너 -->
+  <main class="flex-1 max-w-5xl w-full mx-auto p-4 space-y-5">
+
+    <!-- 1. 감독관 화면 -->
+    <section id="proctorSection" class="space-y-5">
+
+      <!-- 상단 요약 & QR 입장 안내 카드 -->
+      <div class="bg-slate-900 border border-slate-800 rounded-3xl p-5 flex flex-col md:flex-row items-center justify-between gap-5">
+        <div class="space-y-2 text-center md:text-left">
+          <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/20 text-indigo-300 text-xs font-bold">
+            <span>방 코드:</span>
+            <span id="proctorRoomCodeDisplay" class="font-mono text-amber-400 text-sm">------</span>
+          </div>
+          <h1 class="text-xl sm:text-2xl font-extrabold text-white">학생 스마트폰으로 오른쪽 QR을 찍으세요</h1>
+          <p class="text-xs sm:text-sm text-slate-400 leading-relaxed">
+            학생이 QR을 찍어 학번·이름을 입력하면 아래 명단에 즉시 추가됩니다.<br />
+            시험 중 카톡·AI앱 등으로 <strong class="text-rose-400">5초 이상 이탈</strong>하면 이곳에 무음 진동 경보가 뜹니다.
+          </p>
+          <div class="pt-2 flex flex-wrap justify-center md:justify-start gap-2">
+            <button type="button" onclick="openBigQrModal()"
+              class="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs transition shadow-lg cursor-pointer">
+              📽️ 빔프로젝터용 큰 QR 띄우기
+            </button>
+            <button type="button" onclick="addDemoStudent()"
+              class="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs border border-slate-700 transition cursor-pointer">
+              + 테스트 학생 추가
+            </button>
+          </div>
+        </div>
+
+        <!-- 미니 QR 박스 -->
+        <div class="bg-white p-3.5 rounded-2xl shadow-xl shrink-0">
+          <div id="miniQrContainer"></div>
+        </div>
+      </div>
+
+      <!-- 실시간 상태 카운터 -->
+      <div class="grid grid-cols-4 gap-2.5">
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3 text-center">
+          <p class="text-[11px] text-slate-400">전체 입장</p>
+          <p id="cntTotal" class="text-xl font-extrabold text-white mt-0.5">0</p>
+        </div>
+        <div class="bg-slate-900 border border-emerald-500/30 rounded-2xl p-3 text-center">
+          <p class="text-[11px] text-emerald-400">정상 응시</p>
+          <p id="cntNormal" class="text-xl font-extrabold text-emerald-400 mt-0.5">0</p>
+        </div>
+        <div class="bg-slate-900 border border-amber-500/30 rounded-2xl p-3 text-center">
+          <p class="text-[11px] text-amber-400">유예/퇴실대기</p>
+          <p id="cntPending" class="text-xl font-extrabold text-amber-400 mt-0.5">0</p>
+        </div>
+        <div class="bg-slate-900 border border-rose-500/40 rounded-2xl p-3 text-center">
+          <p class="text-[11px] text-rose-400">이탈 경보</p>
+          <p id="cntAlert" class="text-xl font-extrabold text-rose-500 mt-0.5">0</p>
+        </div>
+      </div>
+
+      <!-- 실시간 응시자 명단 그리드 -->
+      <div class="bg-slate-900 border border-slate-800 rounded-3xl p-5">
+        <div class="flex items-center justify-between mb-4">
+          <h2 class="text-base font-extrabold text-white">실시간 응시자 현황</h2>
+          <span class="text-xs text-slate-400">카드를 누르면 상세 확인 및 퇴실 승인</span>
+        </div>
+
+        <div id="emptyStudentNotice" class="py-12 text-center border-2 border-dashed border-slate-800 rounded-2xl">
+          <p class="text-sm font-bold text-slate-400">아직 입장한 학생이 없습니다.</p>
+          <p class="text-xs text-slate-500 mt-1">아이폰 카메라로 위 QR코드를 찍거나 상단 [학생(폰)] 탭에서 입장해 보세요.</p>
+        </div>
+
+        <div id="studentGrid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3"></div>
+      </div>
+
+      <!-- 실시간 감지 로그 -->
+      <div class="bg-slate-900 border border-slate-800 rounded-3xl p-5">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-sm font-extrabold text-white">실시간 이벤트 기록</h2>
+          <button type="button" onclick="clearLogs()" class="text-xs text-slate-400 hover:text-white cursor-pointer">기록 비우기</button>
+        </div>
+        <div id="eventLogList" class="space-y-2 max-h-48 overflow-y-auto text-xs"></div>
+      </div>
+    </section>
+
+    <!-- 2. 학생 화면 -->
+    <section id="studentSection" class="hidden max-w-md mx-auto pt-2 space-y-4">
+
+      <!-- 입장 전 폼 -->
+      <div id="studentLoginBox" class="bg-slate-900 border border-slate-800 rounded-3xl p-6 space-y-4 shadow-2xl">
+        <div class="text-center space-y-1">
+          <span class="px-3 py-1 rounded-full bg-indigo-500/20 text-indigo-300 text-xs font-bold">시험 응시자 체크인</span>
+          <h2 class="text-xl font-extrabold text-white pt-1">학번과 이름을 입력하세요</h2>
+          <p class="text-xs text-slate-400">입장 후 시험이 끝날 때까지 화면을 유지해 주세요.</p>
+        </div>
+
+        <div class="space-y-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-300 mb-1">감독관 방 코드</label>
+            <input id="studentRoomInput" type="text" placeholder="QR 스캔 시 자동 입력됨"
+              class="w-full px-4 py-3 rounded-xl bg-slate-950 border border-slate-700 text-amber-400 font-mono font-extrabold text-base focus:outline-none focus:border-indigo-500" />
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-bold text-slate-300 mb-1">학번</label>
+              <input id="studentIdInput" type="text" inputmode="numeric" placeholder="20261001"
+                class="w-full px-3.5 py-3 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold text-sm focus:outline-none focus:border-indigo-500" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-300 mb-1">이름</label>
+              <input id="studentNameInput" type="text" placeholder="홍길동"
+                class="w-full px-3.5 py-3 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold text-sm focus:outline-none focus:border-indigo-500" />
+            </div>
+          </div>
+        </div>
+
+        <button type="button" onclick="joinExamRoom()"
+          class="w-full py-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-base shadow-lg shadow-emerald-600/30 transition cursor-pointer">
+          시험 입장하기
+        </button>
+      </div>
+
+      <!-- 입장 후 시험 진행 화면 -->
+      <div id="studentExamBox" class="hidden bg-emerald-950/50 border-2 border-emerald-500 rounded-3xl p-6 space-y-5 shadow-2xl">
+        <div class="flex items-center justify-between">
+          <span id="activeStudentTag" class="px-3 py-1 rounded-full bg-emerald-500 text-slate-950 font-extrabold text-xs">
+            20261001 · 홍길동
+          </span>
+          <span id="studentLinkIndicator" class="px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-xs font-bold">
+            ● 감독관 연결됨
+          </span>
+        </div>
+
+        <div class="bg-slate-950/90 border border-emerald-500/30 rounded-2xl p-6 text-center space-y-2">
+          <p class="text-xs font-bold text-emerald-400">정상 응시 인증 시계 (화면 유지 필수)</p>
+          <p id="studentClockText" class="text-4xl font-mono font-extrabold text-white tracking-wider">00:00:00</p>
+          <p class="text-[11px] text-slate-400 pt-1">
+            폰을 책상 위 보이는 곳에 두세요.<br />
+            다른 앱(카톡·인터넷·AI) 전환 시 감독관에게 전송됩니다.
+          </p>
+        </div>
+
+        <div class="space-y-2.5 pt-2">
+          <button type="button" id="btnLockPocket" onclick="enterPocketLockMode()"
+            class="w-full py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold text-sm shadow-lg transition cursor-pointer">
+            🔒 화면 끄고 가방·주머니에 넣기
+          </button>
+          <p id="pocketLockNote" class="hidden text-center text-xs font-bold text-indigo-300 bg-indigo-950/60 border border-indigo-500/40 rounded-xl p-3">
+            🔒 보관 모드가 활성화되었습니다. 이제 전원 버튼을 눌러 화면을 끄세요.<br />
+            <span class="text-[11px] text-slate-400 font-normal">(시험 중 다시 화면을 켜면 감독관에게 즉시 알림이 전송됩니다)</span>
+          </p>
+
+          <button type="button" id="btnRequestExit" onclick="requestStudentEarlyExit()"
+            class="w-full py-3.5 rounded-2xl bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-sm shadow-lg transition cursor-pointer">
+            🚪 시험 종료 · 조기 퇴실 신청
+          </button>
+          <p id="exitStatusNote" class="hidden text-center text-xs font-bold text-sky-300">
+            ⏳ 감독관에게 퇴실 승인을 요청했습니다. 답안지를 제출해 주세요.
+          </p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 감독관용 학생 상세/승인 팝업 -->
+  <div id="detailModal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-3xl max-w-sm w-full p-6 space-y-4 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <div>
+          <span id="modalIdBadge" class="text-xs font-bold text-indigo-300 bg-indigo-500/20 px-2.5 py-1 rounded-lg">학번</span>
+          <h3 id="modalNameTitle" class="text-xl font-extrabold text-white mt-1">이름</h3>
+        </div>
+        <button type="button" onclick="closeDetailModal()" class="w-8 h-8 rounded-full bg-slate-800 text-slate-400 hover:text-white cursor-pointer">✕</button>
+      </div>
+
+      <div id="modalInfoBox" class="bg-slate-950 border border-slate-800 rounded-2xl p-4 text-xs space-y-2"></div>
+
+      <div class="flex flex-col gap-2">
+        <button type="button" id="modalApproveExitBtn" onclick="approveStudentExit()"
+          class="hidden w-full py-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-xs cursor-pointer">
+          🚪 조기 퇴실 승인 (감시 종료)
+        </button>
+        <button type="button" onclick="clearStudentAlert()"
+          class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs cursor-pointer">
+          ✓ 현장 확인 완료 (경보 해제)
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 빔프로젝터용 대형 QR 모달 -->
+  <div id="bigQrModal" class="hidden fixed inset-0 z-50 bg-slate-950/95 flex items-center justify-center p-4">
+    <div class="bg-slate-900 border-2 border-indigo-500/50 rounded-3xl max-w-md w-full p-6 text-center space-y-4">
+      <div class="flex justify-between items-center">
+        <span class="text-xs font-bold text-indigo-300 bg-indigo-500/20 px-3 py-1 rounded-full">📽️ 빔프로젝터 투사용</span>
+        <button type="button" onclick="closeBigQrModal()" class="w-8 h-8 rounded-full bg-slate-800 text-white font-bold cursor-pointer">✕</button>
+      </div>
+      <h2 class="text-2xl font-extrabold text-white">시험 응시 방 입장 QR</h2>
+      <p class="text-xs text-slate-300">스마트폰 카메라로 스캔 후 학번과 이름을 입력하세요.</p>
+      <div class="flex justify-center py-2">
+        <div class="bg-white p-5 rounded-3xl">
+          <div id="bigQrContainer"></div>
+        </div>
+      </div>
+      <div class="bg-slate-950 rounded-2xl p-3 border border-slate-800">
+        <p class="text-[11px] text-slate-400">수동 입장 방 코드</p>
+        <p id="bigQrCodeText" class="text-2xl font-mono font-extrabold text-amber-400 tracking-widest mt-0.5">------</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 하단 토스트 알림 -->
+  <div id="toastBox" class="fixed bottom-4 right-4 z-50 max-w-sm w-full pointer-events-none space-y-2 px-4 sm:px-0"></div>
+
+  <script>
+    const GRACE_SEC = 5.0;
+    const MAX_LEAVE_CNT = 3;
+    const MAX_TOTAL_SEC = 10.0;
+    const BROKER_URL = 'wss://broker.emqx.io:8084/mqtt';
+
+    let currentRole = 'proctor';
+    let roomCode = String(Math.floor(100000 + Math.random() * 900000));
+    let mqttClient = null;
+    let isBrokerConnected = false;
+    let students = [];
+    let selectedStudentId = null;
+
+    let myStudent = null;
+    let isExamRunning = false;
+    let isPocketLocked = false;
+    let leaveStartTime = null;
+    let clockTimer = null;
+    let proctorGraceTimers = {};
+
+    window.addEventListener('DOMContentLoaded', () => {
+      const params = new URLSearchParams(window.location.search);
+      const urlRoom = params.get('room');
+      const urlMode = params.get('mode');
+
+      if (urlRoom) {
+        roomCode = urlRoom;
+        document.getElementById('studentRoomInput').value = urlRoom;
+      }
+
+      document.getElementById('proctorRoomCodeDisplay').textContent = roomCode;
+      document.getElementById('bigQrCodeText').textContent = roomCode;
+
+      if (urlMode === 'student') {
+        setRole('student');
+      } else {
+        setRole('proctor');
+      }
+
+      initMqtt(roomCode);
+      generateQrCodes();
+    });
+
+    function setRole(role) {
+      currentRole = role;
+      const proctorSec = document.getElementById('proctorSection');
+      const studentSec = document.getElementById('studentSection');
+      const tabP = document.getElementById('tabProctor');
+      const tabS = document.getElementById('tabStudent');
+
+      if (role === 'proctor') {
+        proctorSec.classList.remove('hidden');
+        studentSec.classList.add('hidden');
+        tabP.className = 'px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 text-white transition cursor-pointer';
+        tabS.className = 'px-3 py-1.5 rounded-lg text-xs font-bold text-slate-400 hover:text-white transition cursor-pointer';
+      } else {
+        proctorSec.classList.add('hidden');
+        studentSec.classList.remove('hidden');
+        tabS.className = 'px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 text-white transition cursor-pointer';
+        tabP.className = 'px-3 py-1.5 rounded-lg text-xs font-bold text-slate-400 hover:text-white transition cursor-pointer';
+      }
+    }
+
+    function getJoinUrl() {
+      const base = window.location.href.split('?')[0];
+      return `${base}?room=${roomCode}&mode=student`;
+    }
+
+    function generateQrCodes() {
+      if (typeof QRCode === 'undefined') return;
+      const url = getJoinUrl();
+
+      const mini = document.getElementById('miniQrContainer');
+      mini.innerHTML = '';
+      new QRCode(mini, { text: url, width: 112, height: 112, correctLevel: QRCode.CorrectLevel.M });
+
+      const big = document.getElementById('bigQrContainer');
+      big.innerHTML = '';
+      new QRCode(big, { text: url, width: 240, height: 240, correctLevel: QRCode.CorrectLevel.M });
+    }
+
+    function initMqtt(targetRoom) {
+      if (typeof mqtt === 'undefined') {
+        updateConnBadge(false, '⚠️ 통신 모듈 로딩 실패');
+        return;
+      }
+
+      if (mqttClient) {
+        try { mqttClient.end(true); } catch (e) {}
+      }
+
+      const clientId = 'eg_' + Math.random().toString(16).substring(2, 10);
+      mqttClient = mqtt.connect(BROKER_URL, {
+        clientId: clientId,
+        clean: true,
+        connectTimeout: 5000,
+        reconnectPeriod: 2000
+      });
+
+      const topic = `examguard/v1/room/${targetRoom}`;
+
+      mqttClient.on('connect', () => {
+        isBrokerConnected = true;
+        updateConnBadge(true, '🟢 실시간 서버 연결됨');
+        mqttClient.subscribe(topic);
+      });
+
+      mqttClient.on('reconnect', () => {
+        updateConnBadge(false, '⏳ 재연결 시도 중...');
+      });
+
+      mqttClient.on('error', () => {
+        isBrokerConnected = false;
+        updateConnBadge(false, '⚠️ 서버 연결 지연');
+      });
+
+      mqttClient.on('message', (receivedTopic, messageBuffer) => {
+        if (receivedTopic !== topic) return;
+        try {
+          const data = JSON.parse(messageBuffer.toString());
+          handleIncomingPacket(data);
+        } catch (err) {}
+      });
+    }
+
+    function updateConnBadge(ok, text) {
+      const badge = document.getElementById('connStatusBadge');
+      badge.textContent = text;
+      badge.className = ok
+        ? 'px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+        : 'px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30';
+    }
+
+    function handleIncomingPacket(data) {
+      if (!data || !data.id) return;
+
+      let st = students.find(s => s.id === data.id);
+      if (!st) {
+        st = {
+          id: data.id,
+          name: data.name || '학생',
+          status: 'normal',
+          leaveCount: 0,
+          totalLeaveSec: 0,
+          currentGraceSec: 0,
+          reason: '정상 응시 중'
+        };
+        students.push(st);
+      }
+
+      if (data.type === 'JOIN') {
+        st.name = data.name;
+        st.status = 'normal';
+        st.reason = '정상 입장 완료';
+        addLog(st.id, 'info', `✅ ${st.name}(${st.id}) 학생이 시험 방에 입장했습니다.`);
+        showToast('학생 입장', `${st.name}(${st.id}) 입장 완료`, 'info');
+        renderProctorGrid();
+      }
+
+      if (data.type === 'LEAVE_START') {
+        if (st.status === 'exited' || st.status === 'locked') return;
+        st.status = 'grace';
+        st.currentGraceSec = 0;
+        st.reason = '화면 이탈 감지 (5초 유예 중)';
+        addLog(st.id, 'warn', `⏳ ${st.name}(${st.id}) 화면 이탈 시작 (5초 유예 카운트)`);
+
+        if (proctorGraceTimers[st.id]) clearInterval(proctorGraceTimers[st.id]);
+        const startTs = Date.now();
+        proctorGraceTimers[st.id] = setInterval(() => {
+          const sec = (Date.now() - startTs) / 1000;
+          st.currentGraceSec = sec;
+          if (sec >= GRACE_SEC) {
+            clearInterval(proctorGraceTimers[st.id]);
+            triggerStealthAlert(st, `5초 유예 초과 (${sec.toFixed(1)}초 지속 이탈)`);
+          }
+          renderProctorGrid();
+        }, 200);
+        renderProctorGrid();
+      }
+
+      if (data.type === 'LEAVE_END') {
+        if (proctorGraceTimers[st.id]) clearInterval(proctorGraceTimers[st.id]);
+        if (st.status === 'exited' || st.status === 'locked') return;
+
+        const dur = Number(data.elapsed || 0);
+        st.leaveCount += 1;
+        st.totalLeaveSec += dur;
+        st.currentGraceSec = 0;
+
+        if (dur >= GRACE_SEC || st.leaveCount >= MAX_LEAVE_CNT || st.totalLeaveSec >= MAX_TOTAL_SEC) {
+          let why = `${dur.toFixed(1)}초 이탈`;
+          if (st.leaveCount >= MAX_LEAVE_CNT) why = `짧은 이탈 ${st.leaveCount}회 반복`;
+          else if (st.totalLeaveSec >= MAX_TOTAL_SEC) why = `누적 이탈 ${st.totalLeaveSec.toFixed(1)}초 초과`;
+          triggerStealthAlert(st, why);
+        } else {
+          st.status = 'normal';
+          st.reason = `정상 복귀 (${dur.toFixed(1)}초 단기 팝업 처리)`;
+          addLog(st.id, 'info', `↩️ ${st.name}(${st.id}) ${dur.toFixed(1)}초 만에 복귀 (오탐 방지 처리)`);
+        }
+        renderProctorGrid();
+      }
+
+      if (data.type === 'EARLY_EXIT_REQ') {
+        if (proctorGraceTimers[st.id]) clearInterval(proctorGraceTimers[st.id]);
+        st.status = 'exit_pending';
+        st.reason = '🚪 조기 퇴실 승인 대기 중';
+        addLog(st.id, 'info', `🚪 ${st.name}(${st.id}) 조기 퇴실 승인을 요청했습니다.`);
+        showToast('🚪 조기 퇴실 요청', `${st.name}(${st.id}) 학생이 답안지 제출 후 퇴실을 요청했습니다.`, 'info');
+        renderProctorGrid();
+      }
+
+      if (data.type === 'POCKET_LOCK') {
+        if (proctorGraceTimers[st.id]) clearInterval(proctorGraceTimers[st.id]);
+        st.status = 'locked';
+        st.reason = '🔒 화면 끄고 가방 보관 중';
+        addLog(st.id, 'info', `🔒 ${st.name}(${st.id}) 학생이 화면을 끄고 가방에 보관했습니다.`);
+        renderProctorGrid();
+      }
+
+      if (data.type === 'POCKET_WAKE_ALERT') {
+        triggerStealthAlert(st, '보관 중 임의로 폰 화면을 다시 켬!');
+        renderProctorGrid();
+      }
+    }
+
+    function triggerStealthAlert(st, reasonText) {
+      if (proctorGraceTimers[st.id]) clearInterval(proctorGraceTimers[st.id]);
+      const wasAlert = st.status === 'alert';
+      st.status = 'alert';
+      st.reason = reasonText;
+
+      if (!wasAlert) {
+        addLog(st.id, 'alert', `🚨 [스텔스 경보] ${st.name}(${st.id}) — ${reasonText}`);
+        showToast(`🚨 [${st.id} · ${st.name}] 이탈 경보`, `${reasonText} (조용히 자리로 이동하세요)`, 'alert');
+        if ('vibrate' in navigator) {
+          navigator.vibrate([300, 100, 300, 100, 400]);
+        }
+      }
+    }
+
+    function joinExamRoom() {
+      const code = document.getElementById('studentRoomInput').value.trim();
+      const sId = document.getElementById('studentIdInput').value.trim();
+      const sName = document.getElementById('studentNameInput').value.trim();
+
+      if (!code || !sId || !sName) {
+        showToast('입력 확인', '방 코드, 학번, 이름을 모두 입력해 주세요.', 'alert');
+        return;
+      }
+
+      roomCode = code;
+      myStudent = { id: sId, name: sName };
+      isExamRunning = true;
+      isPocketLocked = false;
+
+      document.getElementById('studentLoginBox').classList.add('hidden');
+      document.getElementById('studentExamBox').classList.remove('hidden');
+      document.getElementById('activeStudentTag').textContent = `${sId} · ${sName}`;
+
+      if (!mqttClient || !isBrokerConnected) {
+        initMqtt(code);
+        setTimeout(() => sendPacketToProctor({ type: 'JOIN', id: sId, name: sName }), 800);
+      } else {
+        sendPacketToProctor({ type: 'JOIN', id: sId, name: sName });
+      }
+
+      if (clockTimer) clearInterval(clockTimer);
+      clockTimer = setInterval(() => {
+        const now = new Date();
+        document.getElementById('studentClockText').textContent = now.toTimeString().split(' ')[0];
+      }, 500);
+    }
+
+    function sendPacketToProctor(payload) {
+      const topic = `examguard/v1/room/${roomCode}`;
+      if (mqttClient && mqttClient.connected) {
+        mqttClient.publish(topic, JSON.stringify(payload), { qos: 1 });
+      } else {
+        setTimeout(() => {
+          if (mqttClient && mqttClient.connected) {
+            mqttClient.publish(topic, JSON.stringify(payload), { qos: 1 });
+          }
+        }, 500);
+      }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (!isExamRunning || !myStudent) return;
+
+      if (isPocketLocked) {
+        if (!document.hidden) {
+          isPocketLocked = false;
+          document.getElementById('pocketLockNote').classList.add('hidden');
+          document.getElementById('btnLockPocket').disabled = false;
+          document.getElementById('btnLockPocket').classList.remove('opacity-50');
+          sendPacketToProctor({ type: 'POCKET_WAKE_ALERT', id: myStudent.id, name: myStudent.name });
+        }
+        return;
+      }
+
+      if (document.hidden) {
+        leaveStartTime = Date.now();
+        sendPacketToProctor({ type: 'LEAVE_START', id: myStudent.id, name: myStudent.name });
+      } else {
+        if (leaveStartTime) {
+          const elapsed = (Date.now() - leaveStartTime) / 1000;
+          leaveStartTime = null;
+          sendPacketToProctor({
+            type: 'LEAVE_END',
+            id: myStudent.id,
+            name: myStudent.name,
+            elapsed: elapsed
+          });
+        }
+      }
+    });
+
+    function enterPocketLockMode() {
+      if (!myStudent || !isExamRunning) return;
+      isPocketLocked = true;
+      document.getElementById('btnLockPocket').disabled = true;
+      document.getElementById('btnLockPocket').classList.add('opacity-50');
+      document.getElementById('pocketLockNote').classList.remove('hidden');
+
+      sendPacketToProctor({ type: 'POCKET_LOCK', id: myStudent.id, name: myStudent.name });
+    }
+
+    function requestStudentEarlyExit() {
+      if (!myStudent) return;
+      isExamRunning = false;
+      isPocketLocked = false;
+      document.getElementById('btnRequestExit').disabled = true;
+      document.getElementById('btnRequestExit').classList.add('opacity-50');
+      document.getElementById('btnLockPocket').disabled = true;
+      document.getElementById('btnLockPocket').classList.add('opacity-50');
+      document.getElementById('exitStatusNote').classList.remove('hidden');
+
+      sendPacketToProctor({ type: 'EARLY_EXIT_REQ', id: myStudent.id, name: myStudent.name });
+    }
+
+    function renderProctorGrid() {
+      const grid = document.getElementById('studentGrid');
+      const emptyBox = document.getElementById('emptyStudentNotice');
+
+      if (students.length === 0) {
+        emptyBox.classList.remove('hidden');
+        grid.innerHTML = '';
+      } else {
+        emptyBox.classList.add('hidden');
+      }
+
+      let normalCnt = 0, pendingCnt = 0, alertCnt = 0;
+
+      grid.innerHTML = students.map(st => {
+        if (st.status === 'normal' || st.status === 'locked') normalCnt++;
+        else if (st.status === 'grace' || st.status === 'exit_pending') pendingCnt++;
+        else if (st.status === 'alert') alertCnt++;
+
+        let cardCls = 'bg-slate-950 border-emerald-500/40';
+        let badgeCls = 'bg-emerald-500/20 text-emerald-300';
+        let badgeTxt = '정상';
+
+        if (st.status === 'grace') {
+          cardCls = 'bg-amber-950/40 border-amber-400';
+          badgeCls = 'bg-amber-500 text-slate-950 font-extrabold';
+          badgeTxt = `유예 ${st.currentGraceSec.toFixed(1)}s`;
+        } else if (st.status === 'alert') {
+          cardCls = 'bg-rose-950/60 border-rose-500 alert-pulse';
+          badgeCls = 'bg-rose-600 text-white font-extrabold';
+          badgeTxt = '🚨 경보';
+        } else if (st.status === 'locked') {
+          cardCls = 'bg-indigo-950/40 border-indigo-500/50';
+          badgeCls = 'bg-indigo-500/30 text-indigo-200 font-bold';
+          badgeTxt = '🔒 보관중';
+        } else if (st.status === 'exit_pending') {
+          cardCls = 'bg-sky-950/50 border-sky-400';
+          badgeCls = 'bg-sky-500 text-slate-950 font-extrabold';
+          badgeTxt = '퇴실대기';
+        } else if (st.status === 'exited') {
+          cardCls = 'bg-slate-900/40 border-slate-800 opacity-50';
+          badgeCls = 'bg-slate-700 text-slate-300';
+          badgeTxt = '퇴실완료';
+        }
+
+        return `
+          <div onclick="openDetailModal('${st.id}')" class="border-2 ${cardCls} rounded-2xl p-3.5 cursor-pointer transition hover:scale-[1.02]">
+            <div class="flex items-center justify-between gap-1">
+              <span class="text-[11px] font-mono text-slate-400">${st.id}</span>
+              <span class="text-[10px] px-2 py-0.5 rounded-full ${badgeCls}">${badgeTxt}</span>
+            </div>
+            <p class="text-base font-extrabold text-white mt-1 truncate">${st.name}</p>
+            <p class="text-[11px] text-slate-400 mt-1 truncate">${st.reason}</p>
+          </div>
+        `;
+      }).join('');
+
+      document.getElementById('cntTotal').textContent = students.length;
+      document.getElementById('cntNormal').textContent = normalCnt;
+      document.getElementById('cntPending').textContent = pendingCnt;
+      document.getElementById('cntAlert').textContent = alertCnt;
+    }
+
+    function openDetailModal(id) {
+      const st = students.find(s => s.id === id);
+      if (!st) return;
+      selectedStudentId = id;
+
+      document.getElementById('modalIdBadge').textContent = st.id;
+      document.getElementById('modalNameTitle').textContent = st.name;
+      document.getElementById('modalInfoBox').innerHTML = `
+        <div class="flex justify-between"><span class="text-slate-400">현재 상태:</span><strong class="text-white">${st.reason}</strong></div>
+        <div class="flex justify-between"><span class="text-slate-400">단기 이탈 횟수:</span><strong class="text-white">${st.leaveCount}회</strong></div>
+        <div class="flex justify-between"><span class="text-slate-400">누적 이탈 시간:</span><strong class="text-white">${st.totalLeaveSec.toFixed(1)}초</strong></div>
+      `;
+
+      const approveBtn = document.getElementById('modalApproveExitBtn');
+      if (st.status === 'exit_pending' || st.status === 'normal' || st.status === 'locked') {
+        approveBtn.classList.remove('hidden');
+      } else {
+        approveBtn.classList.add('hidden');
+      }
+
+      document.getElementById('detailModal').classList.remove('hidden');
+    }
+
+    function closeDetailModal() {
+      document.getElementById('detailModal').classList.add('hidden');
+      selectedStudentId = null;
+    }
+
+    function approveStudentExit() {
+      const st = students.find(s => s.id === selectedStudentId);
+      if (!st) return;
+      st.status = 'exited';
+      st.reason = '답안지 제출 및 조기 퇴실 승인됨';
+      addLog(st.id, 'info', `🎓 ${st.name}(${st.id}) 조기 퇴실이 승인되었습니다.`);
+      closeDetailModal();
+      renderProctorGrid();
+    }
+
+    function clearStudentAlert() {
+      const st = students.find(s => s.id === selectedStudentId);
+      if (!st) return;
+      if (proctorGraceTimers[st.id]) clearInterval(proctorGraceTimers[st.id]);
+      st.status = 'normal';
+      st.reason = '감독관 현장 확인 완료 (정상 복귀)';
+      addLog(st.id, 'info', `✓ ${st.name}(${st.id}) 경보가 해제되었습니다.`);
+      closeDetailModal();
+      renderProctorGrid();
+    }
+
+    function addDemoStudent() {
+      const sampleNames = ['김민준', '이서연', '박지훈', '최수빈', '정우성'];
+      const idx = students.length % sampleNames.length;
+      const fakeId = '2026' + String(1001 + students.length);
+      handleIncomingPacket({ type: 'JOIN', id: fakeId, name: sampleNames[idx] });
+    }
+
+    function openBigQrModal() {
+      generateQrCodes();
+      document.getElementById('bigQrModal').classList.remove('hidden');
+    }
+
+    function closeBigQrModal() {
+      document.getElementById('bigQrModal').classList.add('hidden');
+    }
+
+    function addLog(id, type, msg) {
+      const box = document.getElementById('eventLogList');
+      const time = new Date().toTimeString().split(' ')[0];
+      let cls = 'text-slate-300 border-slate-800';
+      if (type === 'alert') cls = 'text-rose-300 bg-rose-950/40 border-rose-500/40 font-bold';
+      else if (type === 'warn') cls = 'text-amber-300 bg-amber-950/30 border-amber-500/30';
+
+      const div = document.createElement('div');
+      div.className = `p-2.5 rounded-xl border ${cls} flex justify-between gap-2`;
+      div.innerHTML = `<span>${msg}</span><span class="font-mono text-[10px] text-slate-500 shrink-0">${time}</span>`;
+      box.prepend(div);
+    }
+
+    function clearLogs() {
+      document.getElementById('eventLogList').innerHTML = '';
+    }
+
+    function showToast(title, body, type) {
+      const box = document.getElementById('toastBox');
+      const el = document.createElement('div');
+      const border = type === 'alert' ? 'border-rose-500 bg-rose-950/95' : 'border-indigo-500 bg-slate-900/95';
+      el.className = `pointer-events-auto border-2 ${border} rounded-2xl p-4 shadow-2xl text-white transition`;
+      el.innerHTML = `<p class="text-xs font-extrabold">${title}</p><p class="text-xs text-slate-300 mt-1">${body}</p>`;
+      box.appendChild(el);
+      setTimeout(() => el.remove(), 4500);
+    }
+  </script>
+</body>
+</html>
