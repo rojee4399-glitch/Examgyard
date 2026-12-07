@@ -86,10 +86,6 @@
               class="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs transition shadow-lg cursor-pointer">
               📽️ 빔프로젝터용 큰 QR 띄우기
             </button>
-            <button type="button" onclick="addDemoStudent()"
-              class="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs border border-slate-700 transition cursor-pointer">
-              + 테스트 학생 추가
-            </button>
           </div>
         </div>
 
@@ -309,10 +305,8 @@
 
       if (urlMode === 'student') {
         isStudentQrLocked = true;
-        // 학생 QR 접속 시 감독관 전환 탭 완전 제거 및 잠금 배지 표시
         document.getElementById('roleSwitchGroup').classList.add('hidden');
         document.getElementById('studentLockedBadge').classList.remove('hidden');
-        // QR로 방 코드가 이미 입력된 경우 방 코드 수정 불가 처리
         if (urlRoom) {
           const roomInput = document.getElementById('studentRoomInput');
           roomInput.readOnly = true;
@@ -328,7 +322,6 @@
     });
 
     function setRole(role) {
-      // 학생 QR 잠금 모드에서는 감독관 화면 전환 원천 차단
       if (isStudentQrLocked && role === 'proctor') {
         return;
       }
@@ -452,6 +445,7 @@
         if (st.status === 'exited' || st.status === 'locked') return;
         st.status = 'grace';
         st.currentGraceSec = 0;
+        st.isCurrentlyAway = true;
         st.reason = '화면 이탈 감지 (5초 유예 중)';
         addLog(st.id, 'warn', `⏳ ${st.name}(${st.id}) 화면 이탈 시작 (5초 유예 카운트)`);
 
@@ -461,8 +455,7 @@
           const sec = (Date.now() - startTs) / 1000;
           st.currentGraceSec = sec;
           if (sec >= GRACE_SEC) {
-            clearInterval(proctorGraceTimers[st.id]);
-            triggerStealthAlert(st, `5초 유예 초과 (${sec.toFixed(1)}초 지속 이탈)`);
+            triggerStealthAlert(st, `5초 유예 초과 (${sec.toFixed(1)}초째 이탈 중)`);
           }
           renderProctorGrid();
         }, 200);
@@ -474,15 +467,17 @@
         if (st.status === 'exited' || st.status === 'locked') return;
 
         const dur = Number(data.elapsed || 0);
+        st.isCurrentlyAway = false;
         st.leaveCount += 1;
         st.totalLeaveSec += dur;
         st.currentGraceSec = 0;
 
         if (dur >= GRACE_SEC || st.leaveCount >= MAX_LEAVE_CNT || st.totalLeaveSec >= MAX_TOTAL_SEC) {
-          let why = `${dur.toFixed(1)}초 이탈`;
+          let why = `${dur.toFixed(1)}초 이탈 후 복귀`;
           if (st.leaveCount >= MAX_LEAVE_CNT) why = `짧은 이탈 ${st.leaveCount}회 반복`;
           else if (st.totalLeaveSec >= MAX_TOTAL_SEC) why = `누적 이탈 ${st.totalLeaveSec.toFixed(1)}초 초과`;
           triggerStealthAlert(st, why);
+          addLog(st.id, 'warn', `↩️ ${st.name}(${st.id}) 총 ${dur.toFixed(1)}초 이탈 후 화면으로 복귀함`);
         } else {
           st.status = 'normal';
           st.reason = `정상 복귀 (${dur.toFixed(1)}초 단기 팝업 처리)`;
@@ -515,7 +510,6 @@
     }
 
     function triggerStealthAlert(st, reasonText) {
-      if (proctorGraceTimers[st.id]) clearInterval(proctorGraceTimers[st.id]);
       const wasAlert = st.status === 'alert';
       st.status = 'alert';
       st.reason = reasonText;
@@ -658,7 +652,7 @@
         } else if (st.status === 'alert') {
           cardCls = 'bg-rose-950/60 border-rose-500 alert-pulse';
           badgeCls = 'bg-rose-600 text-white font-extrabold';
-          badgeTxt = '🚨 경보';
+          badgeTxt = st.isCurrentlyAway ? `🚨 이탈 ${st.currentGraceSec.toFixed(1)}s` : '🚨 경보';
         } else if (st.status === 'locked') {
           cardCls = 'bg-indigo-950/40 border-indigo-500/50';
           badgeCls = 'bg-indigo-500/30 text-indigo-200 font-bold';
@@ -733,18 +727,13 @@
       const st = students.find(s => s.id === selectedStudentId);
       if (!st) return;
       if (proctorGraceTimers[st.id]) clearInterval(proctorGraceTimers[st.id]);
+      st.isCurrentlyAway = false;
+      st.currentGraceSec = 0;
       st.status = 'normal';
       st.reason = '감독관 현장 확인 완료 (정상 복귀)';
       addLog(st.id, 'info', `✓ ${st.name}(${st.id}) 경보가 해제되었습니다.`);
       closeDetailModal();
       renderProctorGrid();
-    }
-
-    function addDemoStudent() {
-      const sampleNames = ['김민준', '이서연', '박지훈', '최수빈', '정우성'];
-      const idx = students.length % sampleNames.length;
-      const fakeId = '2026' + String(1001 + students.length);
-      handleIncomingPacket({ type: 'JOIN', id: fakeId, name: sampleNames[idx] });
     }
 
     function openBigQrModal() {
