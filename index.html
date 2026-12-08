@@ -219,8 +219,8 @@
             🔒 화면 끄고 가방·주머니에 넣기
           </button>
           <p id="pocketLockNote" class="hidden text-center text-xs font-bold text-indigo-300 bg-indigo-950/60 border border-indigo-500/40 rounded-xl p-3">
-            🔒 보관 모드가 활성화되었습니다. 이제 전원 버튼을 눌러 화면을 끄세요.<br />
-            <span class="text-[11px] text-slate-400 font-normal">(조기 퇴실 시 화면을 켜면 일반 감시로 전환되며 바로 퇴실 신청할 수 있습니다)</span>
+            ⏳ <span id="pocketCountdownText" class="text-amber-300 font-extrabold">5초</span> 안에 전원 버튼을 눌러 화면을 끄세요!<br />
+            <span class="text-[11px] text-slate-400 font-normal">(화면을 끄지 않으면 보관 모드가 취소되고 감독관에게 경보가 전송됩니다)</span>
           </p>
 
           <button type="button" id="btnRequestExit" onclick="requestStudentEarlyExit()"
@@ -302,6 +302,8 @@
     let myStudent = null;
     let isExamRunning = false;
     let isPocketLocked = false;
+    let isPocketConfirmedOff = false;
+    let pocketDeadlineTimer = null;
     let leaveStartTime = null;
     let clockTimer = null;
     let proctorGraceTimers = {};
@@ -558,12 +560,20 @@
         renderProctorGrid();
       }
 
+      if (data.type === 'POCKET_FAIL') {
+        triggerStealthAlert(st, '보관 버튼 누른 뒤 5초 내 화면 미소등');
+        renderProctorGrid();
+      }
+
       if (data.type === 'POCKET_WAKE_INFO') {
         if (st.status === 'exited') return;
-        st.status = 'normal';
-        st.reason = '🔓 가방에서 꺼냄 (일반 감시 복귀)';
-        addLog(st.id, 'info', `🔓 ${st.name}(${st.id}) 학생이 가방에서 폰을 꺼내 일반 감시 모드로 복귀했습니다.`);
-        showToast('🔓 보관 해제 알림', `${st.name}(${st.id}) 학생이 폰을 꺼냈습니다. (일반 감시 전환)`, 'info');
+        st.status = 'wake_check';
+        st.reason = '🔓 가방에서 꺼냄 (자리 확인 필요)';
+        addLog(st.id, 'warn', `🔓 ${st.name}(${st.id}) 학생이 가방 보관 중 폰 화면을 켰습니다. (자리 확인 필요)`);
+        showToast('🔓 보관 해제 알림', `${st.name}(${st.id}) 학생이 가방에서 폰을 꺼냈습니다!`, 'alert');
+        if ('vibrate' in navigator) {
+          navigator.vibrate([200, 100, 200]);
+        }
         renderProctorGrid();
       }
     }
@@ -602,6 +612,7 @@
       myStudent = { id: sId, name: sName };
       isExamRunning = true;
       isPocketLocked = false;
+      isPocketConfirmedOff = false;
 
       document.getElementById('studentLoginBox').classList.add('hidden');
       document.getElementById('studentExamBox').classList.remove('hidden');
@@ -638,8 +649,13 @@
       if (!isExamRunning || !myStudent) return;
 
       if (isPocketLocked) {
-        if (!document.hidden) {
+        if (document.hidden) {
+          isPocketConfirmedOff = true;
+          if (pocketDeadlineTimer) clearInterval(pocketDeadlineTimer);
+          sendPacketToProctor({ type: 'POCKET_LOCK', id: myStudent.id, name: myStudent.name });
+        } else if (isPocketConfirmedOff) {
           isPocketLocked = false;
+          isPocketConfirmedOff = false;
           document.getElementById('pocketLockNote').classList.add('hidden');
           document.getElementById('btnLockPocket').disabled = false;
           document.getElementById('btnLockPocket').classList.remove('opacity-50');
@@ -668,21 +684,47 @@
     function enterPocketLockMode() {
       if (!myStudent || !isExamRunning) return;
       isPocketLocked = true;
+      isPocketConfirmedOff = false;
       document.getElementById('btnLockPocket').disabled = true;
       document.getElementById('btnLockPocket').classList.add('opacity-50');
       document.getElementById('pocketLockNote').classList.remove('hidden');
 
-      sendPacketToProctor({ type: 'POCKET_LOCK', id: myStudent.id, name: myStudent.name });
+      let remain = 5;
+      document.getElementById('pocketCountdownText').textContent = `${remain}초`;
+
+      if (pocketDeadlineTimer) clearInterval(pocketDeadlineTimer);
+      pocketDeadlineTimer = setInterval(() => {
+        if (isPocketConfirmedOff || !isPocketLocked) {
+          clearInterval(pocketDeadlineTimer);
+          return;
+        }
+        remain -= 1;
+        if (remain > 0) {
+          document.getElementById('pocketCountdownText').textContent = `${remain}초`;
+        } else {
+          clearInterval(pocketDeadlineTimer);
+          isPocketLocked = false;
+          isPocketConfirmedOff = false;
+          document.getElementById('pocketLockNote').classList.add('hidden');
+          document.getElementById('btnLockPocket').disabled = false;
+          document.getElementById('btnLockPocket').classList.remove('opacity-50');
+          showToast('보관 실패', '5초 안에 화면을 끄지 않아 보관 모드가 취소되었습니다.', 'alert');
+          sendPacketToProctor({ type: 'POCKET_FAIL', id: myStudent.id, name: myStudent.name });
+        }
+      }, 1000);
     }
 
     function requestStudentEarlyExit() {
       if (!myStudent) return;
+      if (pocketDeadlineTimer) clearInterval(pocketDeadlineTimer);
       isExamRunning = false;
       isPocketLocked = false;
+      isPocketConfirmedOff = false;
       document.getElementById('btnRequestExit').disabled = true;
       document.getElementById('btnRequestExit').classList.add('opacity-50');
       document.getElementById('btnLockPocket').disabled = true;
       document.getElementById('btnLockPocket').classList.add('opacity-50');
+      document.getElementById('pocketLockNote').classList.add('hidden');
       document.getElementById('exitStatusNote').classList.remove('hidden');
 
       sendPacketToProctor({ type: 'EARLY_EXIT_REQ', id: myStudent.id, name: myStudent.name });
@@ -703,7 +745,7 @@
 
       grid.innerHTML = students.map(st => {
         if (st.status === 'normal' || st.status === 'locked') normalCnt++;
-        else if (st.status === 'grace' || st.status === 'exit_pending') pendingCnt++;
+        else if (st.status === 'grace' || st.status === 'exit_pending' || st.status === 'wake_check') pendingCnt++;
         else if (st.status === 'alert') alertCnt++;
 
         let cardCls = 'bg-slate-950 border-emerald-500/40';
@@ -714,6 +756,10 @@
           cardCls = 'bg-amber-950/40 border-amber-400';
           badgeCls = 'bg-amber-500 text-slate-950 font-extrabold';
           badgeTxt = `유예 ${st.currentGraceSec.toFixed(1)}s`;
+        } else if (st.status === 'wake_check') {
+          cardCls = 'bg-amber-950/50 border-amber-400';
+          badgeCls = 'bg-amber-400 text-slate-950 font-extrabold';
+          badgeTxt = '🔓 보관해제';
         } else if (st.status === 'alert') {
           cardCls = 'bg-rose-950/60 border-rose-500 alert-pulse';
           badgeCls = 'bg-rose-600 text-white font-extrabold';
@@ -764,7 +810,7 @@
       `;
 
       const approveBtn = document.getElementById('modalApproveExitBtn');
-      if (st.status === 'exit_pending' || st.status === 'normal' || st.status === 'locked') {
+      if (st.status === 'exit_pending' || st.status === 'normal' || st.status === 'locked' || st.status === 'wake_check') {
         approveBtn.classList.remove('hidden');
       } else {
         approveBtn.classList.add('hidden');
@@ -796,7 +842,7 @@
       st.currentGraceSec = 0;
       st.status = 'normal';
       st.reason = '감독관 현장 확인 완료 (정상 복귀)';
-      addLog(st.id, 'info', `✓ ${st.name}(${st.id}) 경보가 해제되었습니다.`);
+      addLog(st.id, 'info', `✓ ${st.name}(${st.id}) 확인 완료 (정상 복귀)`);
       closeDetailModal();
       renderProctorGrid();
     }
