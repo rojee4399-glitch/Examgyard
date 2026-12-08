@@ -143,6 +143,22 @@
     <!-- 2. 학생 화면 -->
     <section id="studentSection" class="hidden max-w-md mx-auto pt-2 space-y-4">
 
+      <!-- 스마트폰 외 기기(패드·PC) 접속 차단 안내 화면 -->
+      <div id="nonMobileBlockBox" class="hidden bg-rose-950/50 border-2 border-rose-500/70 rounded-3xl p-6 text-center space-y-4 shadow-2xl">
+        <div class="w-14 h-14 rounded-2xl bg-rose-500/20 text-rose-400 flex items-center justify-center text-3xl mx-auto">
+          📵
+        </div>
+        <div class="space-y-1.5">
+          <span class="px-3 py-1 rounded-full bg-rose-500/20 text-rose-300 text-xs font-extrabold">접속 기기 제한 안내</span>
+          <h2 class="text-xl font-extrabold text-white pt-1">스마트폰으로만 응시할 수 있습니다</h2>
+          <p id="detectedDeviceLabel" class="text-xs font-bold text-rose-300">현재 감지된 기기: 태블릿 / PC</p>
+        </div>
+        <p class="text-xs text-slate-300 leading-relaxed bg-slate-950/80 border border-slate-800 rounded-2xl p-4">
+          아이패드·갤럭시탭 등 태블릿이나 노트북으로는 학생 입장이 차단됩니다.<br />
+          <strong class="text-amber-300">본인 명의의 스마트폰 카메라</strong>로 감독관 화면의 QR코드를 다시 스캔해 입장해 주세요.
+        </p>
+      </div>
+
       <!-- 입장 전 폼 -->
       <div id="studentLoginBox" class="bg-slate-900 border border-slate-800 rounded-3xl p-6 space-y-4 shadow-2xl">
         <div class="text-center space-y-1">
@@ -321,6 +337,44 @@
       initMqtt(roomCode);
     });
 
+    function detectDeviceType() {
+      const ua = navigator.userAgent || '';
+      const maxTouch = navigator.maxTouchPoints || 0;
+      const isIpad = /iPad/i.test(ua) || (/Macintosh/i.test(ua) && maxTouch > 1);
+      const isAndroidTablet = /Android/i.test(ua) && !/Mobile/i.test(ua);
+      const isOtherTablet = /Tablet|PlayBook|Silk/i.test(ua);
+
+      if (isIpad || isAndroidTablet || isOtherTablet) {
+        return { isPhone: false, label: '태블릿 (iPad / 갤럭시탭 등)' };
+      }
+
+      const isMobilePhone = /iPhone|iPod|Android.*Mobile|Windows Phone|BlackBerry/i.test(ua);
+      if (isMobilePhone) {
+        return { isPhone: true, label: '스마트폰' };
+      }
+
+      return { isPhone: false, label: 'PC / 노트북' };
+    }
+
+    function applyStudentDeviceGate() {
+      const device = detectDeviceType();
+      const blockBox = document.getElementById('nonMobileBlockBox');
+      const loginBox = document.getElementById('studentLoginBox');
+      const examBox = document.getElementById('studentExamBox');
+
+      if (!device.isPhone) {
+        document.getElementById('detectedDeviceLabel').textContent = `현재 감지된 기기: ${device.label}`;
+        blockBox.classList.remove('hidden');
+        loginBox.classList.add('hidden');
+        examBox.classList.add('hidden');
+      } else {
+        blockBox.classList.add('hidden');
+        if (!isExamRunning) {
+          loginBox.classList.remove('hidden');
+        }
+      }
+    }
+
     function setRole(role) {
       if (isStudentQrLocked && role === 'proctor') {
         return;
@@ -342,6 +396,7 @@
         studentSec.classList.remove('hidden');
         tabS.className = 'px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 text-white transition cursor-pointer';
         tabP.className = 'px-3 py-1.5 rounded-lg text-xs font-bold text-slate-400 hover:text-white transition cursor-pointer';
+        applyStudentDeviceGate();
       }
     }
 
@@ -524,6 +579,12 @@
     }
 
     function joinExamRoom() {
+      const device = detectDeviceType();
+      if (!device.isPhone) {
+        applyStudentDeviceGate();
+        return;
+      }
+
       const code = document.getElementById('studentRoomInput').value.trim();
       const sId = document.getElementById('studentIdInput').value.trim();
       const sName = document.getElementById('studentNameInput').value.trim();
