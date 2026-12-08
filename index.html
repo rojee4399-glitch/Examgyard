@@ -220,7 +220,7 @@
           </button>
           <p id="pocketLockNote" class="hidden text-center text-xs font-bold text-indigo-300 bg-indigo-950/60 border border-indigo-500/40 rounded-xl p-3">
             🔒 보관 모드가 활성화되었습니다. 이제 전원 버튼을 눌러 화면을 끄세요.<br />
-            <span class="text-[11px] text-slate-400 font-normal">(시험 중 다시 화면을 켜면 감독관에게 즉시 알림이 전송됩니다)</span>
+            <span class="text-[11px] text-slate-400 font-normal">(조기 퇴실 시 화면을 켜면 일반 감시로 전환되며 바로 퇴실 신청할 수 있습니다)</span>
           </p>
 
           <button type="button" id="btnRequestExit" onclick="requestStudentEarlyExit()"
@@ -558,8 +558,12 @@
         renderProctorGrid();
       }
 
-      if (data.type === 'POCKET_WAKE_ALERT') {
-        triggerStealthAlert(st, '보관 중 임의로 폰 화면을 다시 켬!');
+      if (data.type === 'POCKET_WAKE_INFO') {
+        if (st.status === 'exited') return;
+        st.status = 'normal';
+        st.reason = '🔓 가방에서 꺼냄 (일반 감시 복귀)';
+        addLog(st.id, 'info', `🔓 ${st.name}(${st.id}) 학생이 가방에서 폰을 꺼내 일반 감시 모드로 복귀했습니다.`);
+        showToast('🔓 보관 해제 알림', `${st.name}(${st.id}) 학생이 폰을 꺼냈습니다. (일반 감시 전환)`, 'info');
         renderProctorGrid();
       }
     }
@@ -639,7 +643,7 @@
           document.getElementById('pocketLockNote').classList.add('hidden');
           document.getElementById('btnLockPocket').disabled = false;
           document.getElementById('btnLockPocket').classList.remove('opacity-50');
-          sendPacketToProctor({ type: 'POCKET_WAKE_ALERT', id: myStudent.id, name: myStudent.name });
+          sendPacketToProctor({ type: 'POCKET_WAKE_INFO', id: myStudent.id, name: myStudent.name });
         }
         return;
       }
